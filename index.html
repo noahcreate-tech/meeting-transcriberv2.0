@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meeting Transcriber</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #172528;
+      background: #edf3f1;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: clamp(20px, 6vw, 64px) 16px; }
+    main {
+      max-width: 720px;
+      margin: auto;
+      padding: clamp(20px, 5vw, 40px);
+      background: #fff;
+      border: 1px solid #d5e0dc;
+      border-radius: 20px;
+    }
+    h1 { margin: 0 0 18px; font-size: clamp(1.8rem, 5vw, 2.5rem); }
+    label { display: block; margin-top: 16px; font-weight: 650; }
+    input, select, textarea, button { font: inherit; }
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      margin-top: 6px;
+      color: inherit;
+      background: #fff;
+      border: 1px solid #81958e;
+      border-radius: 8px;
+    }
+    select { max-width: 240px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+    button {
+      padding: 10px 14px;
+      border: 1px solid #42665c;
+      border-radius: 8px;
+      background: #fff;
+      color: #173c31;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    button[type="submit"] { background: #155745; color: #fff; }
+    button:disabled { opacity: .48; cursor: default; }
+    :focus-visible { outline: 3px solid #2a798a; outline-offset: 3px; }
+    #status { margin: 14px 0 8px; padding: 8px 12px; background: #eef5f2; }
+    #status[data-error="true"] { background: #fff0ef; color: #912925; }
+    textarea { min-height: 230px; resize: vertical; }
+    #partial { min-height: 1.5em; margin: 6px 0 0; color: #445952; }
+    section { margin-top: 24px; padding-top: 18px; border-top: 1px solid #d5e0dc; }
+    h2 { margin: 0 0 10px; font-size: 1.35rem; }
+    label.check { display: flex; align-items: flex-start; gap: 8px; font-weight: 400; }
+    .check input { width: auto; margin: 5px 0 0; }
+    .hint { margin: 4px 0 0; color: #445952; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Meeting Transcriber</h1>
+    <form id="settings" autocomplete="off">
+      <label for="endpoint">Azure Speech endpoint</label>
+      <input id="endpoint" type="url" required spellcheck="false"
+             placeholder="https://YOUR-RESOURCE.cognitiveservices.azure.com/">
+
+      <label for="key">Azure Speech API key</label>
+      <input id="key" type="password" required aria-describedby="key-hint">
+      <p class="hint" id="key-hint">Paste your key here each time you open the page.</p>
+
+      <label for="language">Spoken language</label>
+      <select id="language">
+        <option value="en-GB">English (UK)</option>
+        <option value="fr-FR">French</option>
+        <option value="ar-SA">Arabic (Saudi Arabia)</option>
+        <option value="sv-SE">Swedish</option>
+        <option value="sq-AL">Albanian</option>
+      </select>
+
+      <div class="actions">
+        <button id="start" type="submit">Start recording</button>
+        <button id="stop" type="button" disabled>Stop recording</button>
+        <button id="download" type="button" disabled>Download transcript</button>
+        <button id="clear" type="button" disabled>New meeting</button>
+      </div>
+    </form>
+
+    <p id="status" role="status">Ready. Audio is sent from your microphone to Azure Speech.</p>
+    <label for="transcript">Transcript</label>
+    <textarea id="transcript" readonly dir="auto" placeholder="Recognized speech will appear here."></textarea>
+    <p id="partial" dir="auto"></p>
+
+    <section aria-labelledby="summary-heading">
+      <h2 id="summary-heading">Meeting summary</h2>
+      <form id="summary-settings" autocomplete="off">
+        <label for="project-endpoint">Foundry project endpoint</label>
+        <input id="project-endpoint" type="url" required spellcheck="false"
+               placeholder="https://YOUR-RESOURCE.services.ai.azure.com/api/projects/YOUR-PROJECT">
+        <label for="agent-name">Foundry agent name</label>
+        <input id="agent-name" type="text" value="MeetingPipeline" required spellcheck="false">
+        <label class="check" for="auto-summary">
+          <input id="auto-summary" type="checkbox" checked>
+          Send the transcript to the Foundry agent for a summary when I stop recording
+        </label>
+        <p class="hint">The local summary server uses your Azure sign-in for Foundry.</p>
+        <div class="actions">
+          <button id="summarize" type="submit" disabled>Generate summary</button>
+          <button id="save-summary" type="button" disabled>Download summary</button>
+        </div>
+      </form>
+      <p class="hint" id="summary-status" role="status"></p>
+      <label for="summary-text">Summary</label>
+      <textarea id="summary-text" readonly dir="auto"></textarea>
+    </section>
+  </main>
+
+  <script src="https://aka.ms/csspeech/jsbrowserpackageraw"></script>
+  <script>
+    "use strict";
+
+    const settings = document.querySelector("#settings");
+    const endpoint = document.querySelector("#endpoint");
+    const apiKey = document.querySelector("#key");
+    const language = document.querySelector("#language");
+    const start = document.querySelector("#start");
+    const stop = document.querySelector("#stop");
+    const download = document.querySelector("#download");
+    const status = document.querySelector("#status");
+    const transcript = document.querySelector("#transcript");
+    const partial = document.querySelector("#partial");
+
+    const clear = document.querySelector("#clear");
+    const summarySettings = document.querySelector("#summary-settings");
+    const projectEndpoint = document.querySelector("#project-endpoint");
+    const agentName = document.querySelector("#agent-name");
+    const autoSummary = document.querySelector("#auto-summary");
+    const summarize = document.querySelector("#summarize");
+    const saveSummary = document.querySelector("#save-summary");
+    const summaryText = document.querySelector("#summary-text");
+    const summaryStatus = document.querySelector("#summary-status");
+    const summaryUrl = "http://127.0.0.1:8765/api/summary";
+
+    let session = null;
+    let generating = false;
+
+    function setStatus(message, isError = false) {
+      status.textContent = message;
+      status.dataset.error = String(isError);
+    }
+
+    function updateControls() {
+      const busy = session !== null;
+      start.disabled = busy || generating;
+      stop.disabled = !busy || session.stopping;
+      endpoint.disabled = busy;
+      apiKey.disabled = busy;
+      language.disabled = busy;
+      download.disabled = busy || !transcript.value;
+      clear.disabled = busy || generating || !transcript.value;
+      summarize.disabled = busy || generating || !transcript.value;
+      saveSummary.disabled = generating || !summaryText.value;
+      projectEndpoint.disabled = generating;
+      agentName.disabled = generating;
+    }
+
+    function speechEndpoint(value) {
+      const url = new URL(value.trim());
+      const isAzureHost = url.hostname.endsWith(".cognitiveservices.azure.com")
+        || url.hostname.endsWith(".stt.speech.microsoft.com");
+      if (!isAzureHost || !["https:", "wss:"].includes(url.protocol)
+          || url.username || url.password || url.port || url.hash) {
+        throw new Error("Enter the HTTPS or WSS endpoint from your Azure Speech resource.");
+      }
+      url.protocol = "wss:";
+      return url;
+    }
+
+    function finish(current, message, isError = false) {
+      if (session !== current) return;
+      session = null;
+      partial.textContent = "";
+      try {
+        current.recognizer.close();
+      } finally {
+        current.audio.close();
+        setStatus(message, isError);
+        updateControls();
+      }
+    }
+
+    settings.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (session || generating) return;
+      const sdk = window.SpeechSDK;
+      if (!sdk) {
+        setStatus("The Microsoft Speech SDK could not load. Check your connection and reload.", true);
+        return;
+      }
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setStatus("Open the GitHub Pages HTTPS link in a browser with microphone support.", true);
+        return;
+      }
+
+      let url;
+      try {
+        url = speechEndpoint(endpoint.value);
+      } catch {
+        setStatus("Enter the HTTPS or WSS endpoint from your Azure Speech resource.", true);
+        return;
+      }
+      const key = apiKey.value.trim();
+      if (!key) {
+        setStatus("Paste your Azure Speech API key.", true);
+        return;
+      }
+
+      let audio;
+      try {
+        const config = sdk.SpeechConfig.fromEndpoint(url, key);
+        config.speechRecognitionLanguage = language.value;
+        audio = sdk.AudioConfig.fromDefaultMicrophoneInput();
+        const recognizer = new sdk.SpeechRecognizer(config, audio);
+        const current = { recognizer, audio, stopping: false };
+        session = current;
+        updateControls();
+        setStatus("Connecting. Allow microphone access if your browser asks.");
+
+        recognizer.sessionStarted = () => {
+          if (session === current && !current.stopping) setStatus("Listening…");
+        };
+        recognizer.recognizing = (_sender, event) => {
+          if (session === current) partial.textContent = event.result.text;
+        };
+        recognizer.recognized = (_sender, event) => {
+          if (session !== current) return;
+          partial.textContent = "";
+          if (event.result.reason === sdk.ResultReason.RecognizedSpeech && event.result.text) {
+            if (summaryText.value) {
+              summaryText.value = "";
+              summaryStatus.textContent = "The transcript changed. Generate a new summary to include the new text.";
+              updateControls();
+            }
+            transcript.value += (transcript.value ? "\n" : "") + event.result.text;
+            transcript.scrollTop = transcript.scrollHeight;
+          }
+        };
+        recognizer.canceled = (_sender, event) => {
+          if (event.reason !== sdk.CancellationReason.Error) return;
+          const code = sdk.CancellationErrorCode[event.errorCode] || "Unknown error";
+          finish(current, "Azure Speech stopped (" + code
+            + "). Check your key, endpoint, connection and microphone permission.", true);
+        };
+        recognizer.sessionStopped = () => {
+          if (!current.stopping) finish(current, "Session ended.");
+        };
+        recognizer.startContinuousRecognitionAsync(
+          () => {},
+          () => finish(current, "Could not start. Check your browser’s microphone permission and Azure Speech settings.", true)
+        );
+      } catch {
+        const message = "Could not start. Check your Azure Speech settings and browser microphone permissions.";
+        if (session) {
+          finish(session, message, true);
+        } else {
+          audio?.close();
+          setStatus(message, true);
+        }
+      }
+    });
+
+    stop.addEventListener("click", () => {
+      const current = session;
+      if (!current || current.stopping) return;
+      current.stopping = true;
+      updateControls();
+      setStatus("Stopping…");
+      current.recognizer.stopContinuousRecognitionAsync(
+        () => {
+          if (session !== current) return;
+          finish(current, "Stopped.");
+          if (autoSummary.checked && transcript.value.trim()) {
+            if (projectEndpoint.value.trim() && agentName.value.trim()) {
+              generateSummary();
+            } else {
+              summaryStatus.textContent = "Enter the Foundry project endpoint and agent name, then click Generate summary.";
+            }
+          }
+        },
+        () => finish(current, "Session ended before Azure finished. You can download the text already received.", true)
+      );
+    });
+
+    function downloadText(value, filename) {
+      if (!value) return;
+      const url = URL.createObjectURL(new Blob([value + "\n"], {
+        type: "text/plain;charset=utf-8"
+      }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    download.addEventListener("click", () => downloadText(transcript.value, "meeting-transcript.txt"));
+    saveSummary.addEventListener("click", () => downloadText(summaryText.value, "meeting-summary.txt"));
+
+    clear.addEventListener("click", () => {
+      if (!window.confirm("Clear this transcript and summary to start a new meeting?")) return;
+      transcript.value = "";
+      summaryText.value = "";
+      summaryStatus.textContent = "";
+      updateControls();
+    });
+
+    async function generateSummary() {
+      if (session || generating || !transcript.value.trim()) return;
+      if (!summarySettings.reportValidity()) return;
+
+      generating = true;
+      updateControls();
+      summaryStatus.textContent = "Waiting for the Foundry agent…";
+      try {
+        const response = await fetch(summaryUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "omit",
+          targetAddressSpace: "loopback",
+          signal: AbortSignal.timeout(210000),
+          body: JSON.stringify({
+            endpoint: projectEndpoint.value.trim(),
+            agent_name: agentName.value.trim(),
+            transcript: transcript.value
+          })
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          summaryStatus.textContent = result.error || "The summary server returned an error.";
+          return;
+        }
+        summaryText.value = result.summary;
+        summaryStatus.textContent = "Summary ready.";
+      } catch (error) {
+        summaryStatus.textContent = error.name === "TimeoutError"
+          ? "The summary request timed out. Click Generate summary to try again."
+          : "Could not reach the summary server. Check that server.py is running and allow local network access in Chrome, or open http://127.0.0.1:8765.";
+      } finally {
+        generating = false;
+        updateControls();
+      }
+    }
+
+    summarySettings.addEventListener("submit", (event) => {
+      event.preventDefault();
+      generateSummary();
+    });
+
+    window.addEventListener("pagehide", () => {
+      apiKey.value = "";
+      if (session) finish(session, "Stopped.");
+    });
+  </script>
+</body>
+</html>
